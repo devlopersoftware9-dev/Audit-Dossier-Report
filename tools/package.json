@@ -1,0 +1,9 @@
+{
+  "name": "audit-dossier-nightly",
+  "private": true,
+  "type": "module",
+  "description": "Nightly day close for the Audit Dossier Portal (runs on GitHub Actions).",
+  "dependencies": {
+    "firebase-admin": "^12.7.0"
+  }
+}
