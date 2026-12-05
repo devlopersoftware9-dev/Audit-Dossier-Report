@@ -8,8 +8,8 @@ import {
   getFirestore, doc, getDoc as _getDoc, getDocs as _getDocs, setDoc as _setDoc, updateDoc as _updateDoc, deleteDoc as _deleteDoc, collection, query, where,
   writeBatch as _writeBatch, addDoc as _addDoc, onSnapshot, orderBy, limit, runTransaction as _runTransaction, arrayUnion,
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
-import * as L from './logic.js?v=21';
-import { firebaseConfig, EMAIL_DOMAIN } from './firebase-config.js?v=21';
+import * as L from './logic.js?v=22';
+import { firebaseConfig, EMAIL_DOMAIN } from './firebase-config.js?v=22';
 
 const fbApp = initializeApp(firebaseConfig);
 const auth = getAuth(fbApp);
@@ -1891,26 +1891,39 @@ async function route() {
 }
 window.addEventListener('hashchange', route);
 
-// New day while the page is open (after 12:00 at night): save yesterday's unmarked tasks as FALSE
-// and reload the page with the new date's tasks. Also checked when the tab becomes visible again.
+// New day while the page is open (11 PM, or a computer waking up the next morning):
+// 1) the page switches to the new day's tasks at once (nothing from yesterday stays ticked on screen);
+// 2) yesterday is saved (ticks -> database, unmarked -> FALSE). If that fails — e.g. the computer just woke
+//    up and has no internet yet — it is tried again every minute and as soon as the internet is back.
+// The nightly GitHub job (tools/close-day.mjs, 11:05 PM) does the same on the server even when no PC is on.
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
 async function checkNewDay() {
   if (!S.prof || !S.day || S.rolling) return;
   const t = today();
-  if (t === S.day) return;
-  if (S.isDept) { S.day = t; route(); return; }     // department logins have no daily tasks
-  S.rolling = true;
-  try {
+  if (t !== S.day) {
     S.day = t;
     clearCache();
-    await Promise.all([loadSettings(), loadTasks(), S.isAdmin ? loadUsers() : Promise.resolve()]);
-    await new Promise((res) => setTimeout(res, Math.random() * 20000));   // spread the load when many PCs are open
-    const c = await closeDay();
-    toast(`Day closed: ${c.saved} tick(s) saved to the database${c.falses ? `, ${c.falses} unmarked task(s) as FALSE` : ''}. Tasks of ${t} (${L.dayName(t)}) loaded.`, 'info');
-    route();
-  } catch (e) { console.warn('new day', e); } finally { S.rolling = false; }
+    if (S.isDept) { route(); return; }              // department logins have no daily tasks
+    S.needClose = true;
+    route();                                         // show the new day's tasks straight away
+  }
+  if (!S.needClose || S.isDept) return;
+  if (navigator.onLine === false) return;            // wait for the 'online' event
+  S.rolling = true;
+  try {
+    await withTimeout(Promise.all([loadSettings(), loadTasks(), S.isAdmin ? loadUsers() : Promise.resolve()]), 60000);
+    await new Promise((res) => setTimeout(res, Math.random() * 8000));   // spread the load when many PCs are open
+    const c = await withTimeout(closeDay(), 180000);
+    S.needClose = false;
+    if (c.saved || c.falses) toast(`Day closed: ${c.saved} tick(s) saved${c.falses ? `, ${c.falses} unmarked task(s) as FALSE` : ''}. Tasks of ${t} (${L.dayName(t)}) loaded.`, 'info');
+    clearCache();
+    if (L.pageOfPath(parseHash().path) !== 'settings') route();
+  } catch (e) { console.warn('day close — will retry', e); } finally { S.rolling = false; }
 }
 setInterval(checkNewDay, 60 * 1000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkNewDay(); });
+window.addEventListener('online', () => setTimeout(checkNewDay, 3000));
+window.addEventListener('focus', () => checkNewDay());
 
 async function boot(user) {
   try {
@@ -1927,11 +1940,11 @@ async function boot(user) {
     document.title = S.settings.APP_TITLE;
     startIssueWatch();
     if (S.isDept) { S.day = today(); route(); return; }
-    try {
-      const c = await closeDay();
-      if (c.saved || c.falses) toast(`Previous day saved to the database: ${c.saved} tick(s)${c.falses ? `, ${c.falses} unmarked task(s) as FALSE` : ''}`, 'info');
-    } catch (e) { console.warn('day close', e); }
     S.day = today();
+    try {
+      const c = await withTimeout(closeDay(), 180000);
+      if (c.saved || c.falses) toast(`Previous day saved to the database: ${c.saved} tick(s)${c.falses ? `, ${c.falses} unmarked task(s) as FALSE` : ''}`, 'info');
+    } catch (e) { console.warn('day close — will retry', e); S.needClose = true; }
     route();
   } catch (e) { fail(e); renderLogin(friendly(e)); }
 }
