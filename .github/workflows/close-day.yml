@@ -1,0 +1,40 @@
+# Saves the Audit Dossier day every night, even when no computer has the portal open
+# (like a time-driven trigger in Google Sheets).
+# 18:05 UTC = 11:05 PM Pakistan; 20:05 UTC = 1:05 AM (a second run in case GitHub delays the first one).
+# Running twice is safe: nothing is saved twice. The code it runs is tools/close-day.mjs on the
+# audit-portal-system branch.
+name: Nightly day close
+on:
+  schedule:
+    - cron: '5 18 * * *'
+    - cron: '5 20 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Only show what would be saved (write nothing)'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: nightly-close
+jobs:
+  close:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: audit-portal-system
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install
+        working-directory: tools
+        run: npm install --no-audit --no-fund
+      - name: Close the day
+        working-directory: tools
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+        run: node close-day.mjs
