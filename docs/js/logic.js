@@ -435,8 +435,36 @@ const TASK_HEADERS = {
   'triggered /daily work': 'audit_type', 'triggered / daily work': 'audit_type', 'recurrence': 'recurrence',
   'target day / date': 'target', 'target month': 'target_month', 'company': 'company', 'branch name': 'branch',
   'branch': 'branch', 'starttime': 'start_time', 'start time': 'start_time', 'endtime': 'end_time', 'end time': 'end_time',
-  'remarks': 'remarks', 'ordered by': 'ordered_by', 'sop': 'sop', 'hide (y)': 'hide', 'hide': 'hide',
+  'remarks': 'remarks', 'ordered by': 'ordered_by', 'sop': 'sop', 'sop name': 'sop', 'hide (y)': 'hide', 'hide': 'hide',
+  'organization': 'company', 'check list link': 'checklist_link', 'checklist link': 'checklist_link', 'sop link': 'sop_link',
 };
+/** Column order of the import template (Settings → Import → template). Every header is read by name. */
+export const TEMPLATE_HEADERS = ['Department', 'Check List', 'Check List Link', 'Check List Detail', 'Task', '1st', 'Triggered / Daily Work',
+  'Recurrence', 'Target Day / Date', 'Target Month', 'Organization', 'Branch Name', 'Start Time', 'End Time', 'SOP', 'SOP Link',
+  'Remarks', 'Ordered By', 'Hide (Y)'];
+export const taskToTemplateRow = (t) => [t.depart, t.checklist, t.checklist_url, t.detail, t.task, t.user, t.audit_type, t.recurrence,
+  t.target, t.target_month, t.company, t.branch, t.start_time, t.end_time, t.sop_name, t.sop_url, t.remarks, t.ordered_by, t.hidden ? 'Y' : ''].map((v) => v ?? '');
+/** Same task (used by "Add new tasks only" to skip rows that are already in the database). */
+export const taskSig = (t) => [t.depart, t.checklist, t.detail, t.task, t.user, t.branch, t.company, t.recurrence, t.target, t.target_month].map(norm).join('|');
+/** Problems in imported rows that would stop a task from ever showing in Todays Task. Row numbers = sheet rows. */
+export function checkTaskRows(tasks) {
+  const out = [];
+  const recs = SHEET_LISTS.recurrence.map(norm).concat(['fortnightly', 'quarterly', 'half yearly', 'triggered']);
+  for (const t of tasks) {
+    const row = t.sort_order;
+    const r = norm(t.recurrence), tg = norm(t.target);
+    if (t.user === 'Unassigned') out.push(`Row ${row}: column "1st" (user) is empty`);
+    if (!r) out.push(`Row ${row}: Recurrence is empty`);
+    else if (!recs.includes(r)) out.push(`Row ${row}: Recurrence "${t.recurrence}" is not in the list (${SHEET_LISTS.recurrence.join(', ')})`);
+    if (!tg) out.push(`Row ${row}: Target Day / Date is empty`);
+    else if (r === 'weekly' && !SHEET_LISTS.days.map(norm).includes(tg)) out.push(`Row ${row}: Weekly needs a day (Sat … Fri), found "${t.target}"`);
+    else if (['monthly', 'fornightly', 'fortnightly', 'quarterly', 'twice a year', 'yearly'].includes(r) && !/^\d{1,2}$/.test(tg)) out.push(`Row ${row}: ${t.recurrence} needs a date 1–31 in Target Day / Date, found "${t.target}"`);
+    if (['quarterly', 'twice a year', 'yearly'].includes(r) && !/^\d{1,2}$/.test(String(t.target_month || '').trim())) out.push(`Row ${row}: ${t.recurrence} needs Target Month (1–12)`);
+    if (!t.company) out.push(`Row ${row}: Organization (RC / RCG) is empty`);
+    if (!t.depart) out.push(`Row ${row}: Department is empty`);
+  }
+  return out;
+}
 const DEFAULT_COLS = { depart: 3, checklist: 4, detail: 5, task: 6, user: 7, audit_type: 11, recurrence: 12, target: 13,
   target_month: 14, company: 15, branch: 16, start_time: 17, end_time: 18, remarks: 21, ordered_by: 22, sop: 26, hide: 29 };
 
@@ -476,9 +504,10 @@ export function parseOldWorkbook(getCell, maxRow, has, sheetNames = ['Sort_List'
     if (!names.has(norm(user))) names.set(norm(user), user);
     const time = (f) => { const x = c(f); if (!x || x.v == null || x.v === '') return ''; return x.t === 'n' ? serialToTime(x.v) : cellText(x); };
     const link = (x) => (x && x.l && x.l.Target) || '';
-    let sopName = cellText(c('sop')); let sopUrl = link(c('sop'));
+    const urlText = (f) => { const v = cellText(c(f)); return /^https?:\/\//i.test(v) ? v : ''; };
+    let sopName = cellText(c('sop')); let sopUrl = link(c('sop')) || urlText('sop_link');
     if (/^https?:/i.test(sopName) && !sopUrl) sopUrl = sopName;
-    const t = { depart: cellText(c('depart')), checklist, checklist_url: link(c('checklist')), detail: cellText(c('detail')), task: cellText(c('task')),
+    const t = { depart: cellText(c('depart')), checklist, checklist_url: link(c('checklist')) || urlText('checklist_link'), detail: cellText(c('detail')), task: cellText(c('task')),
       user, user_lc: norm(user), audit_type: cellText(c('audit_type')), recurrence: cellText(c('recurrence')), target: cellText(c('target')),
       target_month: cellText(c('target_month')), company: cellText(c('company')), branch: cellText(c('branch')),
       start_time: time('start_time'), end_time: time('end_time'), sop_name: sopName, sop_url: sopUrl,

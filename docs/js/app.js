@@ -8,8 +8,8 @@ import {
   getFirestore, doc, getDoc as _getDoc, getDocs as _getDocs, setDoc as _setDoc, updateDoc as _updateDoc, deleteDoc as _deleteDoc, collection, query, where,
   writeBatch as _writeBatch, addDoc as _addDoc, onSnapshot, orderBy, limit, runTransaction as _runTransaction, arrayUnion,
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
-import * as L from './logic.js?v=22';
-import { firebaseConfig, EMAIL_DOMAIN } from './firebase-config.js?v=22';
+import * as L from './logic.js?v=23';
+import { firebaseConfig, EMAIL_DOMAIN } from './firebase-config.js?v=23';
 
 const fbApp = initializeApp(firebaseConfig);
 const auth = getAuth(fbApp);
@@ -1595,8 +1595,10 @@ function renderSettings() {
     </tbody></table><button class="btn btn-primary btn-sm">Save Settings</button></form></div>
     <div class="col-lg-4">
       <div class="panel"><h6>Import / update from Google Sheet (.xlsx)</h6><div class="small muted mb-2">Google Sheets → File → Download → Microsoft Excel (.xlsx). The task sheet can have any name (Sort_List, Sheet1 …); it is found by its headers (<b>Check List</b>, <b>1st</b> …). Every name in column <b>1st (G)</b> gets a login — password <b>Audit@123</b>, changed at first login. History comes from <b>Officer_Master_DB</b>.<br>Tasks now in database: <b>${S.tasks.length}</b>.</div>
+        <div class="d-flex gap-1 mb-2"><button type="button" class="btn btn-outline-success btn-sm flex-fill no-busy" id="btnTplCur">⬇ Template + current tasks</button><button type="button" class="btn btn-outline-secondary btn-sm flex-fill no-busy" id="btnTplNew">⬇ Empty template</button></div>
         <input type="file" id="xf" accept=".xlsx" class="form-control form-control-sm mb-2">
-        <div class="form-check small"><input class="form-check-input" type="radio" name="imode" id="im1" value="tasks" checked><label class="form-check-label" for="im1"><b>Update tasks &amp; users</b> — replace the task list with the file, add new users and missing history. Saved history and today's ticks are kept.</label></div>
+        <div class="form-check small"><input class="form-check-input" type="radio" name="imode" id="im0" value="add" checked><label class="form-check-label" for="im0"><b>Add new tasks only</b> — rows from the file are added; tasks already in the portal stay as they are (same rows are skipped).</label></div>
+        <div class="form-check small"><input class="form-check-input" type="radio" name="imode" id="im1" value="tasks"><label class="form-check-label" for="im1"><b>Replace task list</b> — the file becomes the full task list (use "Template + current tasks", edit it, import). Saved history and today's ticks are kept.</label></div>
         <div class="form-check small mb-2"><input class="form-check-input" type="radio" name="imode" id="im2" value="all"><label class="form-check-label" for="im2"><b>Replace everything</b> — delete all tasks AND all saved TRUE/FALSE history, then load the file.</label></div>
         <button class="btn btn-primary btn-sm w-100" id="btnImp">Import</button><div class="progress-log mt-2 d-none" id="ilog"></div></div>
       <div class="panel"><h6>Close a past day</h6><div class="small muted mb-2">Saves FALSE for every task due on that date that has no TRUE / FALSE. This also happens automatically every day.</div>
@@ -1758,16 +1760,57 @@ function renderSettings() {
       };
     } catch (e) { fail(e); }
   };
+  $('btnTplCur').onclick = () => downloadTemplate(true);
+  $('btnTplNew').onclick = () => downloadTemplate(false);
   $('btnImp').onclick = () => importWorkbook($('xf').files[0], document.querySelector('input[name=imode]:checked').value);
 }
 
-async function importWorkbook(file, mode = 'tasks') {
+/** Excel template in exactly the format the import reads: Tasks (+ current tasks), Lists, Instructions. */
+function downloadTemplate(withCurrent) {
+  const wb = XLSX.utils.book_new();
+  // the empty template has no rows (examples are on the Instructions sheet, so they are never imported by mistake)
+  const rows = withCurrent ? [...S.tasks].sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0)).map(L.taskToTemplateRow) : [];
+  const ws = XLSX.utils.aoa_to_sheet([L.TEMPLATE_HEADERS, ...rows]);
+  ws['!cols'] = [14, 30, 18, 50, 18, 14, 18, 13, 16, 12, 13, 13, 10, 10, 24, 22, 18, 14, 9].map((w) => ({ wch: w }));
+  ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length, c: L.TEMPLATE_HEADERS.length - 1 } }) };
+  XLSX.utils.book_append_sheet(wb, ws, 'Tasks');
+  const Ls = L.listings(S.tasks, auditorNames(true));
+  const lists = { Department: Ls.depart, 'Triggered / Daily Work': Ls.audit_type, Recurrence: L.SHEET_LISTS.recurrence, 'Target (Weekly)': L.SHEET_LISTS.days,
+    'Target (date)': L.SHEET_LISTS.dates, 'Target Month': L.SHEET_LISTS.months, Organization: L.SHEET_LISTS.company, 'Branch Name': Ls.branch, '1st (user)': Ls.user };
+  const keys = Object.keys(lists), n = Math.max(...keys.map((k) => lists[k].length));
+  const lw = XLSX.utils.aoa_to_sheet([keys, ...Array.from({ length: n }, (_, i) => keys.map((k) => lists[k][i] ?? ''))]);
+  lw['!cols'] = keys.map(() => ({ wch: 20 }));
+  XLSX.utils.book_append_sheet(wb, lw, 'Lists');
+  const help = [['How to fill the Tasks sheet'], [''],
+    ['• One row = one check-list point. Keep row 1 (the headers) exactly as it is; do not add, rename or move header cells.'],
+    ['• Department, Check List, Task, 1st, Recurrence, Target Day / Date and Organization are needed on every row.'],
+    ['• 1st = the auditor login name (Amjad, Auditor RCG …). A new name gets a new login with password Audit@123.'],
+    ['• Recurrence → Target Day / Date:  Daily → Daily   |   Weekly → Sat … Fri   |   Fornightly / Monthly → date 1–31'],
+    ['   Quarterly / Twice a Year / Yearly → date 1–31 AND Target Month 1–12   |   Trigger → Triggered'],
+    ['• Organization: RC or RCG.  Times as 09:10.  Hide (Y): Y hides the task.'],
+    ['• Check List Link / SOP Link: paste the full link (https://…). Leave empty if there is none.'],
+    ['• Allowed values are in the "Lists" sheet.'], [''],
+    ['Importing: Portal → Settings → Import'],
+    ['• Only NEW tasks: fill the Empty template → choose "Add new tasks only". Rows already in the portal are skipped.'],
+    ['• Change existing tasks: download "Template + current tasks", edit, choose "Replace task list".'],
+    ['• Before saving, the import lists any row with a problem (empty user, wrong day/date …) and asks you first.'], [''],
+    ['Examples (NOT imported from this sheet):'],
+    [L.TEMPLATE_HEADERS.join('  |  ')],
+    [['IT', 'Server Room Checking', '', 'All IT servers working properly.', 'Daily Followup', 'Amjad', 'Daily', 'Daily', 'Daily', '', 'RC', 'RC', '09:10', '19:00', '', '', '', '', ''].join('  |  ')],
+    [['Accounts', 'Petty Cash', '', 'Petty cash vouchers approved.', 'Accounts Batch', 'Auditor RCG', 'Post-Audit', 'Weekly', 'Thu', '', 'RCG', 'RCG', '', '', 'Petty Cash SOP', 'https://docs.google.com/…', '', '', ''].join('  |  ')]];
+  const hw = XLSX.utils.aoa_to_sheet(help); hw['!cols'] = [{ wch: 120 }];
+  XLSX.utils.book_append_sheet(wb, hw, 'Instructions');
+  XLSX.writeFile(wb, withCurrent ? `Audit_Tasks_${today()}.xlsx` : 'Audit_Tasks_Template.xlsx');
+}
+
+async function importWorkbook(file, mode = 'add') {
   const lg = $('ilog'), btn = $('btnImp');      // kept even if the user opens another page meanwhile
   const say = (m) => { lg.classList.remove('d-none'); lg.textContent += m + '\n'; lg.scrollTop = lg.scrollHeight; };
   if (!file) return toast('Choose the .xlsx file first', 'warning');
-  const all = mode === 'all';
+  const all = mode === 'all', add = mode === 'add';
   if (!await askConfirm(all ? 'REPLACE EVERYTHING: all tasks and all saved TRUE/FALSE history will be deleted and loaded again from the file. Continue?'
-    : 'Update the task list and users from this file? Saved history and today\'s ticks are kept. Please stay on this page until it says "Done".')) return;
+    : add ? 'Add the new tasks from this file? Tasks already in the portal stay as they are. Please stay on this page until it says "Done".'
+      : 'Replace the task list with this file? Saved history and today\'s ticks are kept. Please stay on this page until it says "Done".')) return;
   btn.disabled = true;
   try {
     say('Reading file…');
@@ -1780,20 +1823,38 @@ async function importWorkbook(file, mode = 'tasks') {
     res.tasks.forEach((t) => { per[t.user] = (per[t.user] || 0) + 1; });
     say(`Sheet "${res.sheet}": ${res.tasks.length} task rows (${Object.entries(per).map(([u, n]) => `${u} ${n}`).join(', ')}), ${res.records.length} history records`);
     if (!res.tasks.length) throw new Error('No task rows found in the file.');
+    res.users = res.users.filter((u) => u !== 'Unassigned');
+    const probs = L.checkTaskRows(res.tasks);
+    if (probs.length) {
+      say(`⚠ ${probs.length} problem(s) in the file:\n  ` + probs.slice(0, 40).join('\n  ') + (probs.length > 40 ? `\n  … and ${probs.length - 40} more` : ''));
+      if (!await askConfirm(`${probs.length} row problem(s) found (see the list under the Import button). Such tasks may never show in Todays Task. Import anyway?`, 'Import anyway')) { say('Stopped — fix the rows and import again.'); return; }
+    }
     const kept = L.carryLinks(res.tasks, S.tasks);
     if (kept) say(`Kept ${kept} SOP / check-list link(s) from the current tasks`);
 
-    // tasks: always replaced by the file
-    const oldTasks = await getDocs(collection(db, 'tasks'));
-    for (let i = 0; i < oldTasks.docs.length; i += 450) {
-      const b = writeBatch(db); oldTasks.docs.slice(i, i + 450).forEach((d) => b.delete(d.ref)); await b.commit();
+    if (add) {
+      // only rows that are not in the portal yet
+      const have = new Set(S.tasks.map(L.taskSig));
+      const fresh = res.tasks.filter((t) => { const k = L.taskSig(t); if (have.has(k)) return false; have.add(k); return true; });
+      const base = Math.max(0, ...S.tasks.map((x) => x.sort_order || 0));
+      fresh.forEach((t, i) => { t.sort_order = base + i + 1; t.created_at = nowText(); t.created_by = S.prof.username + ' (import)'; });
+      for (let i = 0; i < fresh.length; i += 450) {
+        const b = writeBatch(db); fresh.slice(i, i + 450).forEach((t) => b.set(doc(collection(db, 'tasks')), t)); await b.commit();
+      }
+      say(`Task list: ${fresh.length} new task(s) added, ${res.tasks.length - fresh.length} already in the portal (skipped). Total now ${S.tasks.length + fresh.length}.`);
+    } else {
+      // tasks: replaced by the file
+      const oldTasks = await getDocs(collection(db, 'tasks'));
+      for (let i = 0; i < oldTasks.docs.length; i += 450) {
+        const b = writeBatch(db); oldTasks.docs.slice(i, i + 450).forEach((d) => b.delete(d.ref)); await b.commit();
+      }
+      for (let i = 0; i < res.tasks.length; i += 450) {
+        const b = writeBatch(db);
+        res.tasks.slice(i, i + 450).forEach((t) => b.set(doc(collection(db, 'tasks')), t));
+        await b.commit();
+      }
+      say(`Task list: ${oldTasks.size} old rows replaced by ${res.tasks.length}`);
     }
-    for (let i = 0; i < res.tasks.length; i += 450) {
-      const b = writeBatch(db);
-      res.tasks.slice(i, i + 450).forEach((t) => b.set(doc(collection(db, 'tasks')), t));
-      await b.commit();
-    }
-    say(`Task list: ${oldTasks.size} old rows replaced by ${res.tasks.length}`);
 
     // history
     let existing = new Set();
