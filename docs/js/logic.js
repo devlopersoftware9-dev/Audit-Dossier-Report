@@ -445,7 +445,8 @@ export const TEMPLATE_HEADERS = ['Department', 'Check List', 'Check List Link', 
 export const taskToTemplateRow = (t) => [t.depart, t.checklist, t.checklist_url, t.detail, t.task, t.user, t.audit_type, t.recurrence,
   t.target, t.target_month, t.company, t.branch, t.start_time, t.end_time, t.sop_name, t.sop_url, t.remarks, t.ordered_by, t.hidden ? 'Y' : ''].map((v) => v ?? '');
 /** Same task (used by "Add new tasks only" to skip rows that are already in the database). */
-export const taskSig = (t) => [t.depart, t.checklist, t.detail, t.task, t.user, t.branch, t.company, t.recurrence, t.target, t.target_month].map(norm).join('|');
+export const taskSig = (t) => [t.depart, t.checklist, t.detail, t.task, t.user, t.branch, t.company, t.recurrence, t.target, t.target_month]
+  .map((v) => norm(String(v ?? '').replace(/\s+/g, ' '))).join('|');   // line breaks / double spaces do not make a row "new"
 /** Problems in imported rows that would stop a task from ever showing in Todays Task. Row numbers = sheet rows. */
 export function checkTaskRows(tasks) {
   const out = [];

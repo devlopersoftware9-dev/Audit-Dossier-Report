@@ -8,8 +8,8 @@ import {
   getFirestore, doc, getDoc as _getDoc, getDocs as _getDocs, setDoc as _setDoc, updateDoc as _updateDoc, deleteDoc as _deleteDoc, collection, query, where,
   writeBatch as _writeBatch, addDoc as _addDoc, onSnapshot, orderBy, limit, runTransaction as _runTransaction, arrayUnion,
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
-import * as L from './logic.js?v=23';
-import { firebaseConfig, EMAIL_DOMAIN } from './firebase-config.js?v=23';
+import * as L from './logic.js?v=24';
+import { firebaseConfig, EMAIL_DOMAIN } from './firebase-config.js?v=24';
 
 const fbApp = initializeApp(firebaseConfig);
 const auth = getAuth(fbApp);
