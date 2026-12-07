@@ -492,6 +492,10 @@ export function findTaskSheet(getCell, maxRow, sheetNames) {
  * getCell(sheetName, row1, col1) -> SheetJS cell or undefined. maxRow(sheetName) -> number. has(name) -> bool.
  * Returns { tasks, records, users, lastDate, sheet }.
  */
+/** "Thursday", "thu", "THURSDAY" -> "Thu" (the portal compares days as Sat … Fri). Anything else is kept. */
+const DAY_FULL = { saturday: 'Sat', sunday: 'Sun', monday: 'Mon', tuesday: 'Tue', wednesday: 'Wed', thursday: 'Thu', friday: 'Fri',
+  sat: 'Sat', sun: 'Sun', mon: 'Mon', tue: 'Tue', tues: 'Tue', wed: 'Wed', thu: 'Thu', thur: 'Thu', thurs: 'Thu', fri: 'Fri' };
+export const fixTarget = (v) => DAY_FULL[norm(v)] || v;
 export function parseOldWorkbook(getCell, maxRow, has, sheetNames = ['Sort_List']) {
   const found = findTaskSheet(getCell, maxRow, sheetNames);
   if (!found) throw new Error('No task sheet found: the file needs a sheet with the headers "Check List" and "1st".');
@@ -509,7 +513,7 @@ export function parseOldWorkbook(getCell, maxRow, has, sheetNames = ['Sort_List'
     let sopName = cellText(c('sop')); let sopUrl = link(c('sop')) || urlText('sop_link');
     if (/^https?:/i.test(sopName) && !sopUrl) sopUrl = sopName;
     const t = { depart: cellText(c('depart')), checklist, checklist_url: link(c('checklist')) || urlText('checklist_link'), detail: cellText(c('detail')), task: cellText(c('task')),
-      user, user_lc: norm(user), audit_type: cellText(c('audit_type')), recurrence: cellText(c('recurrence')), target: cellText(c('target')),
+      user, user_lc: norm(user), audit_type: cellText(c('audit_type')), recurrence: cellText(c('recurrence')), target: fixTarget(cellText(c('target'))),
       target_month: cellText(c('target_month')), company: cellText(c('company')), branch: cellText(c('branch')),
       start_time: time('start_time'), end_time: time('end_time'), sop_name: sopName, sop_url: sopUrl,
       remarks: cellText(c('remarks')), ordered_by: cellText(c('ordered_by')),
