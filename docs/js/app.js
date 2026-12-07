@@ -8,8 +8,8 @@ import {
   getFirestore, doc, getDoc as _getDoc, getDocs as _getDocs, setDoc as _setDoc, updateDoc as _updateDoc, deleteDoc as _deleteDoc, collection, query, where,
   writeBatch as _writeBatch, addDoc as _addDoc, onSnapshot, orderBy, limit, runTransaction as _runTransaction, arrayUnion,
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
-import * as L from './logic.js?v=24';
-import { firebaseConfig, EMAIL_DOMAIN } from './firebase-config.js?v=24';
+import * as L from './logic.js?v=25';
+import { firebaseConfig, EMAIL_DOMAIN } from './firebase-config.js?v=25';
 
 const fbApp = initializeApp(firebaseConfig);
 const auth = getAuth(fbApp);
@@ -134,7 +134,38 @@ async function sha1(text) {
 }
 const recordId = (r) => sha1(L.recordKey(r.date, r.user, r.branch, r.department, r.checklist, r.task_type));
 
-function exportXlsx(name, headers, rows) {
+// Excel library (SheetJS). Loaded on first use from the first site that answers, so one blocked or slow
+// site (seen on some office networks / Edge) does not break import or export.
+const XLSX_URLS = ['https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js',
+  'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js',
+  'https://unpkg.com/xlsx@0.18.5/dist/xlsx.full.min.js'];
+let xlsxLoading = null;
+function ensureXLSX() {
+  if (window.XLSX) return Promise.resolve(window.XLSX);
+  if (!xlsxLoading) {
+    xlsxLoading = (async () => {
+      for (const url of XLSX_URLS) {
+        try {
+          await new Promise((res, rej) => {
+            const el = document.createElement('script');
+            el.src = url; el.async = true;
+            const t = setTimeout(() => { el.remove(); rej(new Error('timeout')); }, 15000);
+            el.onload = () => { clearTimeout(t); res(); };
+            el.onerror = () => { clearTimeout(t); el.remove(); rej(new Error('failed')); };
+            document.head.appendChild(el);
+          });
+          if (window.XLSX) return window.XLSX;
+        } catch (e) { console.warn('Excel library not loaded from', url); }
+      }
+      xlsxLoading = null;
+      throw new Error('The Excel library could not be loaded. Check the internet connection and try again.');
+    })();
+  }
+  return xlsxLoading;
+}
+async function exportXlsx(name, headers, rows) {
+  try { await ensureXLSX(); } catch (e) { return fail(e); }
   const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
   ws['!cols'] = headers.map((h, i) => ({ wch: Math.min(60, Math.max(String(h).length, ...rows.slice(0, 500).map((r) => String(r[i] ?? '').length)) + 2) }));
   const wb = XLSX.utils.book_new();
@@ -1733,6 +1764,7 @@ function renderSettings() {
   };
   $('btnBak').onclick = async () => {
     try {
+      await ensureXLSX();
       const wb = XLSX.utils.book_new();
       for (const name of ['tasks', 'records', 'users', 'monthly', 'logs']) {
         const snap = await getDocs(collection(db, name));
@@ -1766,7 +1798,8 @@ function renderSettings() {
 }
 
 /** Excel template in exactly the format the import reads: Tasks (+ current tasks), Lists, Instructions. */
-function downloadTemplate(withCurrent) {
+async function downloadTemplate(withCurrent) {
+  try { await ensureXLSX(); } catch (e) { return fail(e); }
   const wb = XLSX.utils.book_new();
   // the empty template has no rows (examples are on the Instructions sheet, so they are never imported by mistake)
   const rows = withCurrent ? [...S.tasks].sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0)).map(L.taskToTemplateRow) : [];
@@ -1814,6 +1847,7 @@ async function importWorkbook(file, mode = 'add') {
   btn.disabled = true;
   try {
     say('Reading file…');
+    await ensureXLSX();
     const wb = XLSX.read(await file.arrayBuffer(), { cellDates: false });
     const res = L.parseOldWorkbook(
       (s, r, c) => wb.Sheets[s][XLSX.utils.encode_cell({ r: r - 1, c: c - 1 })],
