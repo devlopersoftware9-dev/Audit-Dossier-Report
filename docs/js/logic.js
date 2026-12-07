@@ -570,9 +570,16 @@ export function carryLinks(newTasks, oldTasks) {
     if (t.sop_url && t.sop_name) sop.set(norm(t.sop_name), t.sop_url);
     if (t.checklist_url) cl.set(norm(t.depart) + '|' + norm(t.checklist), t.checklist_url);
   }
+  const sopByCl = new Map();   // department + check list -> the SOP already linked in the portal
+  for (const t of oldTasks) {
+    const k = norm(t.depart) + '|' + norm(t.checklist);
+    if (t.sop_url && !sopByCl.has(k)) sopByCl.set(k, { sop_name: t.sop_name || '', sop_url: t.sop_url });
+  }
   let n = 0;
   for (const t of newTasks) {
     if (!t.sop_url && t.sop_name && sop.has(norm(t.sop_name))) { t.sop_url = sop.get(norm(t.sop_name)); n++; }
+    const ck = norm(t.depart) + '|' + norm(t.checklist);
+    if (!t.sop_url && !t.sop_name && sopByCl.has(ck)) { Object.assign(t, sopByCl.get(ck)); n++; }
     const k = norm(t.depart) + '|' + norm(t.checklist);
     if (!t.checklist_url && cl.has(k)) { t.checklist_url = cl.get(k); n++; }
   }
