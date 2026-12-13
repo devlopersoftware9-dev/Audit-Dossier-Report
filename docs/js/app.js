@@ -8,8 +8,8 @@ import {
   getFirestore, doc, getDoc as _getDoc, getDocs as _getDocs, setDoc as _setDoc, updateDoc as _updateDoc, deleteDoc as _deleteDoc, collection, query, where,
   writeBatch as _writeBatch, addDoc as _addDoc, onSnapshot, orderBy, limit, runTransaction as _runTransaction, arrayUnion,
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
-import * as L from './logic.js?v=27';
-import { firebaseConfig, EMAIL_DOMAIN } from './firebase-config.js?v=27';
+import * as L from './logic.js?v=28';
+import { firebaseConfig, EMAIL_DOMAIN } from './firebase-config.js?v=28';
 
 const fbApp = initializeApp(firebaseConfig);
 const auth = getAuth(fbApp);
@@ -918,15 +918,55 @@ function issueNotify(i) {
 }
 const histEntry = (action, note = '') => ({ ts: nowText(), ms: Date.now(), by: S.prof.username, by_lc: S.prof.username_lc, role: S.prof.role, action, note: String(note || '').slice(0, 500) });
 
+// Attachments: pictures are compressed and kept in one document; any other file (PDF, Excel, Word …, up to
+// 5 MB) is stored in pieces of 650 KB (`<id>_p0`, `<id>_p1` …) because one Firestore document holds about 1 MB.
+const FILE_MAX = 5 * 1024 * 1024, PART = 650000, MAX_PARTS = 12;
+const FILE_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.csv,.ppt,.pptx,.txt,.zip,image/*';
+const isPicture = (f) => /^image\/(jpeg|png|webp|bmp|heic|heif)/i.test(f.type || '') || /\.(jpe?g|png|webp|bmp|heic)$/i.test(f.name || '');
+const fileIcon = (name) => { const e = String(name || '').split('.').pop().toLowerCase();
+  return e === 'pdf' ? '📕' : ['xls', 'xlsx', 'csv'].includes(e) ? '📗' : ['doc', 'docx'].includes(e) ? '📘' : ['ppt', 'pptx'].includes(e) ? '📙' : ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(e) ? '🖼' : '📄'; };
+const kb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+const readDataUrl = (file) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error('Could not read the file')); r.readAsDataURL(file); });
 async function uploadIssueFile(file, issue, side) {
-  const img = await compressImage(file);
-  const ref = await addDoc(collection(db, 'issue_files'), { issue_id: issue.id || '', dept_lc: issue.dept_lc, side, data: img.data, w: img.w, h: img.h, by: S.prof.username, ts: nowText() });
+  const base = { issue_id: issue.id || '', dept_lc: issue.dept_lc, side, by: S.prof.username, ts: nowText() };
+  if (isPicture(file)) {
+    const img = await compressImage(file);
+    const ref = await addDoc(collection(db, 'issue_files'), { ...base, kind: 'image', name: file.name || 'picture.jpg', data: img.data, w: img.w, h: img.h });
+    return ref.id;
+  }
+  if (file.size > FILE_MAX) throw new Error(`"${file.name}" is ${kb(file.size)} — the limit is 5 MB per file.`);
+  const url = await readDataUrl(file);
+  const parts = Math.ceil(url.length / PART);
+  const ref = await addDoc(collection(db, 'issue_files'), { ...base, kind: 'file', name: file.name, mime: file.type || 'application/octet-stream', size: file.size, parts, data: '' });
+  for (let i = 0; i < parts; i++) {
+    await setDoc(doc(db, 'issue_files', `${ref.id}_p${i}`), { ...base, part_of: ref.id, part: i, data: url.slice(i * PART, (i + 1) * PART) });
+  }
   return ref.id;
 }
+const getIssueFile = (id) => (S.archive.pics.has(id) ? Promise.resolve(fakeDoc(S.archive.pics.get(id))) : getDoc(doc(db, 'issue_files', id)).catch(() => null));
+/** Join the pieces of a stored file and download it with its own name. */
+async function downloadIssueFile(id) {
+  const d = await getIssueFile(id);
+  if (!d || !d.exists()) return toast('File not found', 'warning');
+  const x = d.data();
+  toast(`Opening ${x.name}…`, 'info');
+  const parts = await Promise.all(Array.from({ length: x.parts || 0 }, (_, i) => getIssueFile(`${id}_p${i}`)));
+  if (parts.some((p) => !p || !p.exists())) return toast('Part of this file is missing.', 'danger');
+  const blob = await (await fetch(parts.map((p) => p.data().data).join(''))).blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = x.name || 'attachment'; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+/** Ids of all documents that make up these attachments (pieces included) — for delete. */
+const attachmentDocIds = (ids) => ids.flatMap((id) => [id, ...Array.from({ length: MAX_PARTS }, (_, i) => `${id}_p${i}`)]);
 async function filesHtml(ids) {
-  if (!ids || !ids.length) return '<span class="muted">No picture.</span>';
-  const docs = await Promise.all(ids.map((id) => (S.archive.pics.has(id) ? Promise.resolve(fakeDoc(S.archive.pics.get(id))) : getDoc(doc(db, 'issue_files', id)).catch(() => null))));
-  return `<div class="d-flex flex-wrap gap-2">${docs.filter((d) => d && d.exists()).map((d) => { const x = d.data();
+  if (!ids || !ids.length) return '<span class="muted">No attachment.</span>';
+  const docs = await Promise.all(ids.map(getIssueFile));
+  return `<div class="d-flex flex-wrap gap-2 align-items-start">${docs.map((d, k) => [d, ids[k]]).filter(([d]) => d && d.exists()).map(([d, id]) => { const x = d.data();
+    if (x.kind === 'file') {
+      return `<div class="iss-file border rounded p-2"><div class="fw-semibold">${fileIcon(x.name)} ${esc(x.name)}</div><div class="small muted">${kb(x.size || 0)} · ${esc(x.by)} · ${esc(x.ts)}</div>
+        <button type="button" class="btn btn-sm btn-outline-info py-0 mt-1 iss-dl no-busy" data-fid="${esc(id)}">⬇ Open / download</button></div>`;
+    }
     return `<figure class="m-0"><img src="${x.data}" class="iss-thumb rounded border" alt="evidence" title="Click to enlarge"><figcaption class="small muted">${esc(x.by)} · ${esc(x.ts)}</figcaption></figure>`; }).join('')}</div>`;
 }
 function mailIssue(i) {
@@ -1020,15 +1060,26 @@ async function renderIssueForm() {
         <div class="form-check"><input class="form-check-input" type="radio" name="email_owner" id="eY" value="Yes"><label class="form-check-label" for="eY">Yes — open an e-mail to ${esc(S.settings.OWNER_EMAILS || '(set OWNER_EMAILS in Settings)')}</label></div></div></div>
       <div class="col-12"><label class="form-label fw-semibold">Issue detail <span class="text-danger">*</span></label><textarea name="detail" rows="4" class="form-control" required placeholder="What did you find? Where, when, how much…"></textarea></div>
       <div class="col-12"><label class="form-label fw-semibold">Recommendation <span class="text-danger">*</span></label><textarea name="recommendation" rows="3" class="form-control" required placeholder="What should the department do to clear it?"></textarea></div>
-      <div class="col-12"><label class="form-label fw-semibold">Evidence pictures <span class="muted fw-normal">(up to 5 — camera opens on mobile)</span></label>
-        <div class="d-flex gap-2 align-items-center flex-wrap"><button type="button" class="btn btn-outline-secondary btn-sm" id="pickPic">📷 Add picture</button><input type="file" accept="image/*" capture="environment" multiple class="d-none" id="picIn"><div id="picPrev" class="d-flex gap-2 flex-wrap"></div></div></div>
+      <div class="col-12"><label class="form-label fw-semibold">Evidence <span class="muted fw-normal">(up to 5 — pictures, PDF, Excel, Word … max 5 MB per file)</span></label>
+        <div class="d-flex gap-2 align-items-center flex-wrap"><button type="button" class="btn btn-outline-secondary btn-sm" id="pickPic">📷 Picture</button><button type="button" class="btn btn-outline-secondary btn-sm" id="pickFile">📎 File (PDF / Excel / Word)</button>
+          <input type="file" accept="image/*" capture="environment" multiple class="d-none" id="picIn"><input type="file" accept="${FILE_ACCEPT}" multiple class="d-none" id="fileIn"><div id="picPrev" class="d-flex gap-2 flex-wrap"></div></div></div>
     </div>
     <div id="nerr" class="text-danger small mt-2"></div>
     <button class="btn btn-danger mt-3 px-4" id="nSubmit">Submit issue</button></form>`);
   const files = [];
-  const prev = () => { $('picPrev').innerHTML = files.map((f, k) => `<span class="badge text-bg-light border p-1">🖼 ${esc(f.name.slice(0, 18))} <a href="#" data-k="${k}" class="text-danger ms-1 rmPic">✕</a></span>`).join(''); };
+  const prev = () => { $('picPrev').innerHTML = files.map((f, k) => `<span class="badge text-bg-light border p-1">${isPicture(f) ? '🖼' : fileIcon(f.name)} ${esc(f.name.slice(0, 22))} <span class="text-muted">${kb(f.size)}</span> <a href="#" data-k="${k}" class="text-danger ms-1 rmPic">✕</a></span>`).join(''); };
+  const addFiles = (ev) => {
+    [...ev.target.files].forEach((f) => {
+      if (files.length >= 5) return toast('Maximum 5 attachments.', 'warning');
+      if (!isPicture(f) && f.size > FILE_MAX) return toast(`"${f.name}" is ${kb(f.size)} — the limit is 5 MB per file.`, 'warning');
+      files.push(f);
+    });
+    ev.target.value = ''; prev();
+  };
   $('pickPic').onclick = () => $('picIn').click();
-  $('picIn').onchange = (ev) => { [...ev.target.files].forEach((f) => { if (files.length < 5) files.push(f); }); ev.target.value = ''; prev(); };
+  $('pickFile').onclick = () => $('fileIn').click();
+  $('picIn').onchange = addFiles;
+  $('fileIn').onchange = addFiles;
   $('picPrev').onclick = (ev) => { const a = ev.target.closest('.rmPic'); if (a) { ev.preventDefault(); files.splice(+a.dataset.k, 1); prev(); } };
   $('nif').onsubmit = async (ev) => {
     ev.preventDefault();
@@ -1078,7 +1129,7 @@ async function openIssue(id) {
       <div class="row g-2 align-items-end"><div class="col-md-5"><label class="form-label small fw-bold">Due date (when it will be cleared)</label><input type="date" id="ixDue" class="form-control form-control-sm" min="${t}" value="${esc(i.due_date)}"></div>
       <div class="col-md-4"><button class="btn btn-sm btn-primary w-100" id="ixSaveDue">${i.due_date ? 'Change due date' : 'Save due date'}</button></div></div>
       <label class="form-label small fw-bold mt-3">Remarks — what was done to clear it <span class="text-danger">*</span></label><textarea id="ixRem" rows="3" class="form-control">${esc(i.dept_remarks)}</textarea>
-      <div class="d-flex gap-2 align-items-center mt-2 flex-wrap"><button class="btn btn-sm btn-outline-secondary" id="ixPic">📷 Add picture</button><input type="file" accept="image/*" capture="environment" class="d-none" id="ixPicIn"><span class="small muted" id="ixPicN">${(i.dept_evidence_ids || []).length} picture(s)</span>
+      <div class="d-flex gap-2 align-items-center mt-2 flex-wrap"><button class="btn btn-sm btn-outline-secondary" id="ixPic">📷 Picture</button><button class="btn btn-sm btn-outline-secondary" id="ixFile">📎 File</button><input type="file" accept="image/*" capture="environment" class="d-none" id="ixPicIn"><input type="file" accept="${FILE_ACCEPT}" class="d-none" id="ixFileIn"><span class="small muted" id="ixPicN">${(i.dept_evidence_ids || []).length} attachment(s)</span>
       <button class="btn btn-sm btn-success ms-auto" id="ixDone">✔ Mark Done</button></div></div>`;
   }
   if (S.isAuditor && i.status === 'Done') {
@@ -1091,14 +1142,18 @@ async function openIssue(id) {
       ${row('Due date', i.due_date ? `${esc(i.due_date)}<div class="small muted">set by ${esc(i.due_set_by)}</div>` : '<span class="text-warning">Not set yet</span>')}
       ${row('Pending days', `${a.days_open} day(s)${a.overdue_days ? ` <span class="badge bg-danger">${a.late ? 'late' : 'overdue'} ${a.overdue_days}d</span>` : ''}`)}
       ${row('Cleared / Verified', `${esc(i.done_date || '—')} / ${esc(i.verified_date || '—')}${a.days_to_verify != null ? `<div class="small muted">${a.days_to_verify} day(s) in total</div>` : ''}`)}</div>
-    <div class="iss-box"><h6>Issue</h6><div class="pre">${esc(i.detail)}</div><h6 class="mt-2">Recommendation</h6><div class="pre">${esc(i.recommendation)}</div><h6 class="mt-2">Auditor's pictures</h6><div id="ixA">${loading}</div></div>
+    <div class="iss-box"><h6>Issue</h6><div class="pre">${esc(i.detail)}</div><h6 class="mt-2">Recommendation</h6><div class="pre">${esc(i.recommendation)}</div><h6 class="mt-2">Auditor's evidence (pictures / files)</h6><div id="ixA">${loading}</div></div>
     <div class="iss-box"><h6>Department response</h6>${i.dept_remarks ? `<div class="pre">${esc(i.dept_remarks)}</div><div class="small muted">${esc(i.done_by)} ${esc(i.done_at)}</div>` : '<span class="muted">No response yet.</span>'}<div id="ixD" class="mt-2"></div></div>
     ${i.verify_remarks || i.verified_by ? `<div class="iss-box"><h6>Verification</h6><div class="pre">${esc(i.verify_remarks || '')}</div><div class="small muted">${esc(i.verified_by)} ${esc(i.verified_at)}</div></div>` : ''}
     ${actions}${tools}
     <details class="mt-3"><summary class="small fw-bold">History (${(i.history || []).length})</summary><ul class="small mt-2">${(i.history || []).map((h) => `<li><b>${esc(h.ts)}</b> — ${esc(h.by)} (${esc(h.role)}): ${esc(h.action)}${h.note ? ' — ' + esc(h.note) : ''}</li>`).join('')}</ul></details>`);
   filesHtml(i.evidence_ids).then((h) => { if ($('ixA')) $('ixA').innerHTML = h; });
   if ((i.dept_evidence_ids || []).length) filesHtml(i.dept_evidence_ids).then((h) => { if ($('ixD')) $('ixD').innerHTML = h; });
-  $('detailBody').onclick = (ev) => { if (ev.target.classList.contains('iss-thumb')) ev.target.classList.toggle('big'); };
+  $('detailBody').onclick = (ev) => {
+    if (ev.target.classList.contains('iss-thumb')) ev.target.classList.toggle('big');
+    const dl = ev.target.closest('.iss-dl');
+    if (dl) downloadIssueFile(dl.dataset.fid).catch(fail);
+  };
   // seen flags
   if (S.isDept && !i.dept_seen) updateDoc(doc(db, 'issues', id), { dept_seen: true }).catch(() => {});
   if (canManage(i) && i.auditor_alert) updateDoc(doc(db, 'issues', id), { auditor_alert: '' }).catch(() => {});
@@ -1114,18 +1169,22 @@ async function openIssue(id) {
   };
   if ($('ixPic')) {
     $('ixPic').onclick = () => $('ixPicIn').click();
-    $('ixPicIn').onchange = async (ev) => {
+    $('ixFile').onclick = () => $('ixFileIn').click();
+    const addDeptFile = async (ev) => {
       const f = ev.target.files[0]; ev.target.value = ''; if (!f) return;
       const cur = (S.issues.find((x) => x.id === id) || i).dept_evidence_ids || [];
-      if (cur.length >= 5) return toast('Maximum 5 pictures.', 'warning');
+      if (cur.length >= 5) return toast('Maximum 5 attachments.', 'warning');
+      if (!isPicture(f) && f.size > FILE_MAX) return toast(`"${f.name}" is ${kb(f.size)} — the limit is 5 MB per file.`, 'warning');
       try {
         $('ixPicN').textContent = 'Uploading…';
         const fid = await uploadIssueFile(f, i, 'department');
         await updateDoc(doc(db, 'issues', id), { dept_evidence_ids: [...cur, fid], updated_at: nowText() });
-        $('ixPicN').textContent = `${cur.length + 1} picture(s)`;
+        $('ixPicN').textContent = `${cur.length + 1} attachment(s)`;
         filesHtml([...cur, fid]).then((h) => { if ($('ixD')) $('ixD').innerHTML = h; });
       } catch (e) { $('ixPicN').textContent = ''; fail(e); }
     };
+    $('ixPicIn').onchange = addDeptFile;
+    $('ixFileIn').onchange = addDeptFile;
   }
   if ($('ixDone')) $('ixDone').onclick = async () => {
     const rem = $('ixRem').value.trim();
@@ -1147,7 +1206,7 @@ async function openIssue(id) {
     if (!await askConfirm(`Delete ${i.no} permanently? This cannot be undone.`, 'Delete')) return;
     try {
       await deleteDoc(doc(db, 'issues', id));
-      await Promise.all([...(i.evidence_ids || []), ...(i.dept_evidence_ids || [])].map((f) => deleteDoc(doc(db, 'issue_files', f)).catch(() => {})));
+      await Promise.all(attachmentDocIds([...(i.evidence_ids || []), ...(i.dept_evidence_ids || [])]).map((f) => deleteDoc(doc(db, 'issue_files', f)).catch(() => {})));
       log('DELETE_ISSUE', i.no); toast(`${i.no} deleted`); bootstrap.Modal.getOrCreateInstance($('detailModal')).hide();
     } catch (e) { fail(e); }
   };
@@ -1717,6 +1776,10 @@ function renderSettings() {
         say(`Reading issue pictures… ${k}/${fids.length}`);
         const ds = await Promise.all(fids.slice(k, k + 20).map((id) => getDoc(doc(db, 'issue_files', id)).catch(() => null)));
         ds.forEach((d) => { if (d && d.exists()) issueFiles.push({ id: d.id, ...d.data() }); });
+      }
+      for (const f of issueFiles.filter((x) => x.kind === 'file' && x.parts)) {   // pieces of PDF / Excel / Word files
+        const ps = await Promise.all(Array.from({ length: f.parts }, (_, i) => getDoc(doc(db, 'issue_files', `${f.id}_p${i}`)).catch(() => null)));
+        ps.forEach((d) => { if (d && d.exists()) issueFiles.push({ id: d.id, ...d.data() }); });
       }
       const logs = await q('logs', where('ts', '<=', cut + ' 23:59:59'));
       const taskLog = await q('task_log', where('ts', '<=', cut + ' 23:59:59'));
